@@ -8,7 +8,7 @@
  * - Vite dev middleware in development; static file serving in production.
  */
 
-import express, { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
 import cors from 'cors';
 import path from 'path';
 import fs from 'fs';
@@ -21,6 +21,14 @@ dotenv.config();
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[Process] Unhandled Rejection:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[Process] Uncaught Exception:', err);
+});
 
 app.use(cors({
   origin: '*',
@@ -168,6 +176,10 @@ app.get(['/api/admins/check/:jid', '/admins/check/:jid'], async (req: Request, r
 // ============================================================================
 // Status & Health Check
 // ============================================================================
+app.get(['/health', '/healthz', '/livez', '/readyz'], (_req: Request, res: Response) => {
+  res.status(200).json({ status: 'ok', uptime: process.uptime(), timestamp: new Date().toISOString() });
+});
+
 app.get(['/api/status', '/status'], (req: Request, res: Response) => {
   const status = botManager.getStatus();
   res.json(status);
@@ -203,12 +215,118 @@ app.post(['/api/pairing-code', '/pairing-code'], async (req: Request, res: Respo
 });
 
 // ============================================================================
-// Groups Explorer
+// Groups Explorer & Campaign Targeting
 // ============================================================================
 app.get(['/api/groups', '/groups'], async (req: Request, res: Response) => {
   try {
-    const groups = await botManager.getGroups();
-    res.json({ success: true, count: groups.length, groups });
+    const rawGroups = await botManager.getGroups();
+    const ignoredSet = new Set(botManager.getIgnoredGroups());
+    const groups = rawGroups.map((g) => ({
+      ...g,
+      isIgnored: ignoredSet.has(g.id),
+    }));
+    res.json({
+      success: true,
+      count: groups.length,
+      ignoredCount: ignoredSet.size,
+      groups,
+      ignoredGroups: Array.from(ignoredSet),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ============================================================================
+// WhatsApp Groups Status Posting & Multi-Group Campaign Poster
+// ============================================================================
+app.post(['/api/campaign/post', '/api/campaign/post-groups-status', '/campaign/post'], async (req: Request, res: Response): Promise<void> => {
+  try {
+    const {
+      message,
+      title,
+      targetGroupJids,
+      ignoredGroupJids,
+      tagMembers,
+      silentTag,
+      postToStatusBroadcast,
+      pacingDelayMs,
+    } = req.body;
+
+    if (!message || typeof message !== 'string' || message.trim().length === 0) {
+      res.status(400).json({
+        success: false,
+        error: 'Campaign status message is required and cannot be empty.',
+      });
+      return;
+    }
+
+    const campaign = await botManager.postGroupStatusCampaign({
+      message: message.trim(),
+      title: title?.trim(),
+      targetGroupJids: Array.isArray(targetGroupJids) ? targetGroupJids : undefined,
+      ignoredGroupJids: Array.isArray(ignoredGroupJids) ? ignoredGroupJids : undefined,
+      tagMembers: typeof tagMembers === 'boolean' ? tagMembers : false,
+      silentTag: typeof silentTag === 'boolean' ? silentTag : false,
+      postToStatusBroadcast: typeof postToStatusBroadcast === 'boolean' ? postToStatusBroadcast : false,
+      pacingDelayMs: typeof pacingDelayMs === 'number' ? pacingDelayMs : undefined,
+    });
+
+    res.status(200).json({
+      success: true,
+      message: `Group status campaign completed: ${campaign.postedCount} posted, ${campaign.failedCount} failed, ${campaign.ignoredCount} ignored.`,
+      campaign,
+    });
+  } catch (err: any) {
+    console.error('[API Error /campaign/post]', err);
+    res.status(500).json({
+      success: false,
+      error: err.message || 'Failed to post group status campaign',
+    });
+  }
+});
+
+app.get(['/api/campaign/history', '/campaign/history'], (_req: Request, res: Response) => {
+  const history = botManager.getCampaignHistory();
+  res.json({
+    success: true,
+    count: history.length,
+    campaigns: history,
+  });
+});
+
+app.get(['/api/campaign/ignored-groups', '/campaign/ignored-groups'], (_req: Request, res: Response) => {
+  const ignored = botManager.getIgnoredGroups();
+  res.json({
+    success: true,
+    count: ignored.length,
+    ignoredGroups: ignored,
+  });
+});
+
+app.post(['/api/campaign/toggle-ignore', '/campaign/toggle-ignore'], async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { groupJid } = req.body;
+    if (!groupJid || typeof groupJid !== 'string') {
+      res.status(400).json({ success: false, error: 'groupJid is required' });
+      return;
+    }
+    const result = await botManager.toggleIgnoreGroup(groupJid);
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post(['/api/campaign/ignored-groups', '/campaign/ignored-groups'], async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { groupJids } = req.body;
+    if (!Array.isArray(groupJids)) {
+      res.status(400).json({ success: false, error: 'groupJids must be an array of group JID strings' });
+      return;
+    }
+    const updated = await botManager.setIgnoredGroups(groupJids);
+    res.json({ success: true, count: updated.length, ignoredGroups: updated });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -333,40 +451,13 @@ app.get(['/api/schema', '/schema'], (req: Request, res: Response) => {
 });
 
 // ============================================================================
-// Global JSON Error Handler Middleware
-// ============================================================================
-app.use((err: any, req: Request, res: Response, next: Function) => {
-  console.error('[Global Express Error]', err);
-  if (!res.headersSent) {
-    res.status(500).json({
-      success: false,
-      error: err.message || 'A server error occurred. Please try again.',
-    });
-  }
-});
-
-// ============================================================================
-// Schema & DDL Delivery
-// ============================================================================
-app.get('/api/schema', (req: Request, res: Response) => {
-  try {
-    const schemaPath = path.resolve('schema.sql');
-    if (fs.existsSync(schemaPath)) {
-      const ddl = fs.readFileSync(schemaPath, 'utf-8');
-      res.type('text/plain').send(ddl);
-    } else {
-      res.status(404).send('schema.sql not found');
-    }
-  } catch (err: any) {
-    res.status(500).send(err.message);
-  }
-});
-
-// ============================================================================
 // Start Server with Vite or Static Middleware
 // ============================================================================
 export async function startServer() {
-  const isProd = process.env.NODE_ENV === 'production' || process.env.VERCEL;
+  const isProd =
+    process.env.NODE_ENV === 'production' ||
+    Boolean(process.env.VERCEL) ||
+    (Boolean(process.env.K_SERVICE) && process.env.NODE_ENV !== 'development');
 
   if (!isProd) {
     try {
@@ -381,13 +472,29 @@ export async function startServer() {
     }
   } else {
     const distPath = path.resolve('dist');
-    if (fs.existsSync(distPath)) {
+    const indexPath = path.join(distPath, 'index.html');
+    if (fs.existsSync(indexPath)) {
       app.use(express.static(distPath));
       app.get('*', (_req, res) => {
-        res.sendFile(path.join(distPath, 'index.html'));
+        res.sendFile(indexPath);
+      });
+    } else {
+      app.get('*', (_req, res) => {
+        res.status(200).send('GGD META AI WhatsApp Service is active');
       });
     }
   }
+
+  // Global JSON Error Handler Middleware
+  app.use((err: any, _req: Request, res: Response, _next: Function) => {
+    console.error('[Global Express Error]', err);
+    if (!res.headersSent) {
+      res.status(500).json({
+        success: false,
+        error: err.message || 'A server error occurred. Please try again.',
+      });
+    }
+  });
 
   // Auto-initialize bot in the background
   botManager.initialize().catch((err) => {
@@ -395,16 +502,27 @@ export async function startServer() {
   });
 }
 
-// Start if run directly
-if (process.argv[1] && process.argv[1].endsWith('server.ts')) {
-  startServer().then(() => {
-    app.listen(PORT, '0.0.0.0', () => {
-      console.log(`====================================================`);
-      console.log(`🚀 Baileys WhatsApp Server running on port ${PORT}`);
-      console.log(`📡 Broadcast API: POST http://localhost:${PORT}/send-broadcast`);
-      console.log(`====================================================`);
+// Start server if not running inside a testing runner
+const isDirectRun = !process.env.VITEST && !process.env.JEST_WORKER_ID;
+if (isDirectRun) {
+  startServer()
+    .then(() => {
+      const server = app.listen(PORT, '0.0.0.0', () => {
+        console.log(`====================================================`);
+        console.log(`🚀 Baileys WhatsApp Server running on port ${PORT}`);
+        console.log(`📡 Broadcast API: POST http://localhost:${PORT}/send-broadcast`);
+        console.log(`====================================================`);
+      });
+
+      server.on('error', (err: any) => {
+        console.error(`[Server Error] Failed to bind on port ${PORT}:`, err);
+        process.exit(1);
+      });
+    })
+    .catch((err) => {
+      console.error('[Server Fatal] Failed to bootstrap server:', err);
+      process.exit(1);
     });
-  });
 }
 
 export default app;

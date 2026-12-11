@@ -5,9 +5,9 @@ FROM node:22-slim AS builder
 
 WORKDIR /app
 
-# Install build dependencies
-COPY package*.json ./
-RUN npm ci
+# Copy package configurations and npmrc
+COPY package*.json .npmrc* ./
+RUN npm install --legacy-peer-deps
 
 # Copy source code and build React frontend
 COPY . .
@@ -19,23 +19,21 @@ FROM node:22-slim AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production
-ENV PORT=3000
+ENV PORT=8080
 
 # Install production dependencies only
-COPY package*.json ./
-RUN npm ci --only=production
+COPY package*.json .npmrc* ./
+RUN npm install --omit=dev --legacy-peer-deps
 
-# Copy built frontend assets and server files
+# Copy built frontend assets, configuration, and server files
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/src ./src
 COPY --from=builder /app/server.ts ./server.ts
 COPY --from=builder /app/schema.sql ./schema.sql
 COPY --from=builder /app/tsconfig.json ./tsconfig.json
+COPY --from=builder /app/.npmrc ./.npmrc
 
-# Install tsx globally or run via npx for lightweight TypeScript execution
-RUN npm install -g tsx
+EXPOSE 8080
 
-EXPOSE 3000
-
-# Start server using tsx
-CMD ["tsx", "server.ts"]
+# Start server directly using Node 22 LTS
+CMD ["node", "server.ts"]

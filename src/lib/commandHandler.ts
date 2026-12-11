@@ -5,7 +5,7 @@
  * Provides Silent Tagging, Admin RBAC, and Bot Name Management.
  */
 
-import { WASocket, proto } from '@whiskeysockets/baileys';
+import { type WASocket, proto } from '@whiskeysockets/baileys';
 import { adminManager } from './adminManager.ts';
 import { broadcastQueue } from './broadcastQueue.ts';
 

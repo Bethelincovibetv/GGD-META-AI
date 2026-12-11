@@ -32,6 +32,18 @@ import {
   Menu,
   Activity,
   Layers,
+  Megaphone,
+  CheckSquare,
+  Square,
+  Eye,
+  EyeOff,
+  Filter,
+  Share2,
+  Play,
+  CheckCircle2,
+  XCircle,
+  Calendar,
+  Sliders,
 } from 'lucide-react';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -83,6 +95,30 @@ interface GroupSummary {
   participantCount: number;
   creation?: number;
   desc?: string;
+  isIgnored?: boolean;
+}
+
+interface GroupCampaignRecord {
+  id: string;
+  title?: string;
+  message: string;
+  createdAt: string;
+  targetCount: number;
+  postedCount: number;
+  failedCount: number;
+  ignoredCount: number;
+  tagMembers: boolean;
+  silentTag: boolean;
+  postToStatusBroadcast: boolean;
+  status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'partially_failed';
+  details: Array<{
+    groupJid: string;
+    groupSubject: string;
+    success: boolean;
+    error?: string;
+    participantCount?: number;
+    messageId?: string;
+  }>;
 }
 
 interface AdminItem {
@@ -153,8 +189,8 @@ const COUNTRY_OPTIONS = [
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<
-    'pairing' | 'autotag' | 'queue' | 'admins' | 'commands' | 'broadcast' | 'groups' | 'database' | 'deployment' | 'logs'
-  >('pairing');
+    'pairing' | 'group-status' | 'autotag' | 'queue' | 'admins' | 'commands' | 'broadcast' | 'groups' | 'database' | 'deployment' | 'logs'
+  >('group-status');
   const [status, setStatus] = useState<BotStatus | null>(null);
   const [logs, setLogs] = useState<ActivityLog[]>([]);
   const [groups, setGroups] = useState<GroupSummary[]>([]);
@@ -164,12 +200,32 @@ export default function App() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  // Group Status Campaign Poster & Ignored Groups state
+  const [campaignTitle, setCampaignTitle] = useState('🔥 Official Group Status & Notice');
+  const [campaignMessage, setCampaignMessage] = useState('📢 Hello everyone! Here is our latest status update, new releases, and community announcements. Drop a reaction or reply to connect!');
+  const [campaignTagMembers, setCampaignTagMembers] = useState(true);
+  const [campaignSilentTag, setCampaignSilentTag] = useState(false);
+  const [campaignPostToStatus, setCampaignPostToStatus] = useState(true);
+  const [campaignPacing, setCampaignPacing] = useState<number>(1200);
+  const [campaignSelectedGroupIds, setCampaignSelectedGroupIds] = useState<string[]>([]);
+  const [ignoredGroupIds, setIgnoredGroupIds] = useState<string[]>(['120363389102837461@g.us']);
+  const [campaignFilter, setCampaignFilter] = useState<'all' | 'active' | 'ignored'>('all');
+  const [campaignSearch, setCampaignSearch] = useState('');
+  const [campaignLoading, setCampaignLoading] = useState(false);
+  const [activeCampaignResult, setActiveCampaignResult] = useState<GroupCampaignRecord | null>(null);
+  const [campaignHistory, setCampaignHistory] = useState<GroupCampaignRecord[]>([]);
+  const [showCampaignModal, setShowCampaignModal] = useState(false);
+  const [campaignSuccessToast, setCampaignSuccessToast] = useState<string | null>(null);
+
   const handleTabSelect = (
-    tabId: 'pairing' | 'autotag' | 'queue' | 'admins' | 'commands' | 'broadcast' | 'groups' | 'database' | 'deployment' | 'logs'
+    tabId: 'pairing' | 'group-status' | 'autotag' | 'queue' | 'admins' | 'commands' | 'broadcast' | 'groups' | 'database' | 'deployment' | 'logs'
   ) => {
     setActiveTab(tabId);
     setMobileMenuOpen(false);
-    if (tabId === 'groups') fetchGroups();
+    if (tabId === 'groups' || tabId === 'group-status') {
+      fetchGroups();
+      fetchCampaignHistory();
+    }
     if (tabId === 'admins') fetchAdmins();
     if (tabId === 'queue') fetchQueue();
   };
@@ -383,9 +439,110 @@ export default function App() {
   const fetchGroups = async () => {
     try {
       const data = await safeApiFetch('/api/groups');
-      if (data?.groups) setGroups(data.groups);
+      if (data?.groups) {
+        setGroups(data.groups);
+        if (data.ignoredGroups && Array.isArray(data.ignoredGroups)) {
+          setIgnoredGroupIds(data.ignoredGroups);
+        }
+        // Auto-select active non-ignored groups if selection is empty
+        setCampaignSelectedGroupIds((prev) => {
+          if (prev.length === 0) {
+            const ignoredSet = new Set(data.ignoredGroups || []);
+            return data.groups.filter((g: any) => !ignoredSet.has(g.id)).map((g: any) => g.id);
+          }
+          return prev;
+        });
+      }
     } catch (e) {
       console.warn('Groups poll:', e);
+    }
+  };
+
+  const fetchCampaignHistory = async () => {
+    try {
+      const data = await safeApiFetch('/api/campaign/history');
+      if (data?.campaigns) {
+        setCampaignHistory(data.campaigns);
+      }
+    } catch (e) {
+      console.warn('Campaign history poll:', e);
+    }
+  };
+
+  const handleToggleIgnoreGroup = async (groupJid: string) => {
+    try {
+      const res = await safeApiFetch('/api/campaign/toggle-ignore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ groupJid }),
+      });
+      if (res?.success) {
+        setIgnoredGroupIds((prev) => {
+          if (res.isIgnored) {
+            return [...prev.filter((id) => id !== groupJid), groupJid];
+          } else {
+            return prev.filter((id) => id !== groupJid);
+          }
+        });
+        // If newly ignored, unselect from campaign
+        if (res.isIgnored) {
+          setCampaignSelectedGroupIds((prev) => prev.filter((id) => id !== groupJid));
+        } else {
+          // If un-ignored, re-add to campaign selection
+          setCampaignSelectedGroupIds((prev) => Array.from(new Set([...prev, groupJid])));
+        }
+        fetchGroups();
+      }
+    } catch (err: any) {
+      console.error('Failed to toggle ignore on group:', err);
+    }
+  };
+
+  const handleLaunchCampaign = async () => {
+    if (!campaignMessage.trim()) {
+      alert('Please enter a status message or announcement text.');
+      return;
+    }
+    if (campaignSelectedGroupIds.length === 0) {
+      alert('Please select at least 1 group to post your status to, or ensure not all groups are ignored.');
+      return;
+    }
+
+    setCampaignLoading(true);
+    setShowCampaignModal(true);
+    setActiveCampaignResult(null);
+
+    try {
+      const payload = {
+        title: campaignTitle.trim(),
+        message: campaignMessage.trim(),
+        targetGroupJids: campaignSelectedGroupIds,
+        ignoredGroupJids: ignoredGroupIds,
+        tagMembers: campaignTagMembers,
+        silentTag: campaignSilentTag,
+        postToStatusBroadcast: campaignPostToStatus,
+        pacingDelayMs: campaignPacing,
+      };
+
+      const res = await safeApiFetch('/api/campaign/post', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      if (res?.campaign) {
+        setActiveCampaignResult(res.campaign);
+        setCampaignHistory((prev) => [res.campaign, ...prev]);
+        setCampaignSuccessToast(`Campaign completed! ${res.campaign.postedCount} groups posted successfully.`);
+        setTimeout(() => setCampaignSuccessToast(null), 6000);
+      } else {
+        throw new Error(res?.error || 'Failed to execute campaign');
+      }
+    } catch (err: any) {
+      alert(`Campaign error: ${err.message}`);
+    } finally {
+      setCampaignLoading(false);
+      fetchLogs();
     }
   };
 
@@ -405,6 +562,8 @@ export default function App() {
     fetchSchema();
     fetchQueue();
     fetchAdmins();
+    fetchGroups();
+    fetchCampaignHistory();
     const interval = setInterval(() => {
       fetchStatus();
       fetchLogs();
@@ -626,6 +785,18 @@ export default function App() {
           icon: Users,
           badge: groups.length > 0 ? `${groups.length}` : null,
           badgeColor: 'bg-teal-500/20 text-teal-300 border border-teal-500/30',
+        },
+      ],
+    },
+    {
+      title: 'CAMPAIGNS & STATUS',
+      items: [
+        {
+          id: 'group-status',
+          label: '1-Click Group Status Poster',
+          icon: Megaphone,
+          badge: `${groups.filter(g => !ignoredGroupIds.includes(g.id)).length} Targets`,
+          badgeColor: 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold',
         },
       ],
     },
@@ -1166,6 +1337,715 @@ export default function App() {
             <span className="text-[10px] text-slate-500 mt-0.5 block truncate">{status?.config.botName || 'GGD META AI'}</span>
           </div>
         </div>
+
+        {/* Toast Notification */}
+        {campaignSuccessToast && (
+          <div className="fixed top-20 right-4 z-50 p-4 rounded-xl bg-emerald-950/90 border border-emerald-500/50 text-emerald-200 text-xs shadow-2xl flex items-center space-x-2.5 animate-in slide-in-from-top-2 duration-200">
+            <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+            <span className="font-medium">{campaignSuccessToast}</span>
+          </div>
+        )}
+
+        {/* TAB: 1-CLICK GROUP STATUS & CAMPAIGN POSTER */}
+        {activeTab === 'group-status' && (
+          <div className="space-y-6">
+            {/* Header Hero Banner */}
+            <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/30 border border-slate-800 rounded-2xl p-6 shadow-xl relative overflow-hidden">
+              <div className="absolute top-0 right-0 w-96 h-96 bg-emerald-500/5 rounded-full blur-3xl -mr-20 -mt-20 pointer-events-none" />
+
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 relative z-10">
+                <div className="flex items-start space-x-3.5">
+                  <div className="p-3 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white shadow-lg shadow-emerald-600/25 ring-1 ring-white/20 shrink-0">
+                    <Megaphone className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <div className="flex items-center space-x-2">
+                      <h2 className="text-xl font-bold text-white tracking-tight">
+                        WhatsApp Groups Status &amp; Campaign Poster
+                      </h2>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                        1-Click Multi-Group
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-1 max-w-2xl leading-relaxed">
+                      Automatically post status updates, marketing promotions, and alerts to all joined groups in one click. Target selected groups or permanently ignore sensitive groups so they are always excluded.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center space-x-2 shrink-0">
+                  <button
+                    onClick={() => {
+                      fetchGroups();
+                      fetchCampaignHistory();
+                    }}
+                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs border border-slate-700 flex items-center space-x-1.5 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Refresh Groups</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Status Summary Metric Pills */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-6 pt-5 border-t border-slate-800/80">
+                <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Total Joined Groups</span>
+                  <div className="text-lg font-bold text-white mt-1 flex items-center space-x-1.5">
+                    <Users className="w-4 h-4 text-emerald-400" />
+                    <span>{groups.length} Groups</span>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Campaign Targets</span>
+                  <div className="text-lg font-bold text-emerald-400 mt-1 flex items-center space-x-1.5">
+                    <CheckSquare className="w-4 h-4" />
+                    <span>{campaignSelectedGroupIds.length} Selected</span>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Permanently Ignored</span>
+                  <div className="text-lg font-bold text-rose-400 mt-1 flex items-center space-x-1.5">
+                    <EyeOff className="w-4 h-4" />
+                    <span>{ignoredGroupIds.length} Groups</span>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Audience Reach</span>
+                  <div className="text-lg font-bold text-cyan-300 mt-1 flex items-center space-x-1.5">
+                    <Radio className="w-4 h-4 text-cyan-400" />
+                    <span>
+                      {campaignSelectedGroupIds
+                        .map((id) => groups.find((g) => g.id === id)?.participantCount || 0)
+                        .reduce((a, b) => a + b, 0)}{' '}
+                      Members
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Campaign Composer Card */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-4">
+                <div className="flex items-center space-x-2.5">
+                  <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                    <Layers className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-white">Compose Status Campaign</h3>
+                    <p className="text-xs text-slate-400">Write your announcement or choose a quick template below</p>
+                  </div>
+                </div>
+
+                {/* Quick Preset Template Buttons */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-500 font-medium mr-1">Presets:</span>
+                  {[
+                    {
+                      label: '📢 Announcement',
+                      title: 'Official Community Announcement',
+                      text: '📢 *OFFICIAL COMMUNITY ANNOUNCEMENT* 📢\n\nHello everyone! We have an important update regarding our community schedule and upcoming events. Please read through and react to stay informed!\n\n⚡ _Sent via GGD META AI_',
+                    },
+                    {
+                      label: '⚡ Flash Promo',
+                      title: 'Weekend Flash Promo',
+                      text: '⚡ *LIMITED TIME FLASH PROMO* ⚡\n\n🎉 Exclusive offer for group members only! Get access to our latest drops and special discounts before they sell out. Drop a message to claim yours now!\n\n🔥 _Valid for the next 24 hours only._',
+                    },
+                    {
+                      label: '🔔 Event Reminder',
+                      title: 'Event & Briefing Reminder',
+                      text: '🔔 *UPCOMING MEETING & BRIEFING* 🔔\n\n📅 Date: Today\n⏰ Time: 8:00 PM UTC\n📍 Topic: Weekly Roadmap, Signal Review & Q&A\n\nPlease make sure to join on time!',
+                    },
+                    {
+                      label: '🚀 New Release',
+                      title: 'New Feature Launch Notice',
+                      text: '🚀 *MAJOR UPDATE LAUNCH* 🚀\n\nWe are excited to announce our brand new update is now live! Thank you for being an active part of our community. Check the pinned link for full release notes!',
+                    },
+                    {
+                      label: '💬 Check-in',
+                      title: 'Daily Community Check-in',
+                      text: '👋 *GOOD MORNING / CHECK-IN* 👋\n\nWishing everyone a productive and successful day! Drop your wins, updates, or questions below. Let\'s make this day count!',
+                    },
+                  ].map((preset, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        setCampaignTitle(preset.title);
+                        setCampaignMessage(preset.text);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium transition cursor-pointer"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Campaign Title & Formatting Bar */}
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-300 mb-1">
+                    Campaign Internal Title
+                  </label>
+                  <input
+                    type="text"
+                    value={campaignTitle}
+                    onChange={(e) => setCampaignTitle(e.target.value)}
+                    placeholder="e.g. Weekend Flash Sale Promo"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-300">
+                      Status &amp; Announcement Content
+                    </label>
+                    <div className="flex items-center space-x-1">
+                      <button
+                        type="button"
+                        onClick={() => setCampaignMessage((prev) => `${prev} *Bold Text*`)}
+                        className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 hover:text-white text-xs font-bold border border-slate-700 cursor-pointer"
+                        title="Add Bold format"
+                      >
+                        B
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCampaignMessage((prev) => `${prev} _Italic Text_`)}
+                        className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 hover:text-white text-xs italic border border-slate-700 cursor-pointer"
+                        title="Add Italic format"
+                      >
+                        I
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCampaignMessage((prev) => `${prev} ~Strike Text~`)}
+                        className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 hover:text-white text-xs line-through border border-slate-700 cursor-pointer"
+                        title="Add Strikethrough format"
+                      >
+                        S
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCampaignMessage((prev) => `${prev} \`\`\`Code Block\`\`\``)}
+                        className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 hover:text-white text-xs font-mono border border-slate-700 cursor-pointer"
+                        title="Add Code block format"
+                      >
+                        &lt;/&gt;
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCampaignMessage((prev) => `${prev}\n\n[AUTO_TAG_BOT]`)}
+                        className="px-2 py-0.5 rounded bg-slate-800 text-emerald-400 hover:text-emerald-300 text-xs border border-slate-700 cursor-pointer"
+                        title="Add tag trigger"
+                      >
+                        @tag
+                      </button>
+                    </div>
+                  </div>
+
+                  <textarea
+                    rows={5}
+                    value={campaignMessage}
+                    onChange={(e) => setCampaignMessage(e.target.value)}
+                    placeholder="Type the message you want to post across all WhatsApp groups..."
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3.5 text-sm text-white placeholder-slate-500 font-sans leading-relaxed focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <div className="flex items-center justify-between mt-1 text-[11px] text-slate-500">
+                    <span>Supports WhatsApp markdown (*bold*, _italic_, ~strikethrough~)</span>
+                    <span>{campaignMessage.length} characters</span>
+                  </div>
+                </div>
+
+                {/* Delivery Options Row */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+                  <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
+                    <label className="flex items-center space-x-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={campaignTagMembers}
+                        onChange={(e) => setCampaignTagMembers(e.target.checked)}
+                        className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 border-slate-700 bg-slate-900 cursor-pointer"
+                      />
+                      <span className="text-xs font-bold text-slate-200">Tag Group Members (@everyone)</span>
+                    </label>
+                    <p className="text-[11px] text-slate-400 leading-tight">
+                      Mentions group participants so their phones notify them of the announcement.
+                    </p>
+                    {campaignTagMembers && (
+                      <label className="flex items-center space-x-1.5 pt-1 text-[11px] text-teal-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={campaignSilentTag}
+                          onChange={(e) => setCampaignSilentTag(e.target.checked)}
+                          className="w-3.5 h-3.5 rounded text-teal-500 border-slate-700 bg-slate-900 cursor-pointer"
+                        />
+                        <span>Silent Notification (Invisible Mention)</span>
+                      </label>
+                    )}
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
+                    <label className="flex items-center space-x-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={campaignPostToStatus}
+                        onChange={(e) => setCampaignPostToStatus(e.target.checked)}
+                        className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 border-slate-700 bg-slate-900 cursor-pointer"
+                      />
+                      <span className="text-xs font-bold text-slate-200">Post to WhatsApp Status Story</span>
+                    </label>
+                    <p className="text-[11px] text-slate-400 leading-tight">
+                      Publishes the same message to your WhatsApp Status (<code className="text-emerald-400">status@broadcast</code>) for your personal contacts.
+                    </p>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
+                    <label className="block text-xs font-bold text-slate-200">Pacing Delay Between Groups</label>
+                    <p className="text-[11px] text-slate-400 leading-tight mb-2">
+                      Prevents WhatsApp socket flood limits.
+                    </p>
+                    <div className="flex items-center space-x-1.5">
+                      {[
+                        { label: '1.0s', val: 1000 },
+                        { label: '1.2s (Rec)', val: 1200 },
+                        { label: '2.0s', val: 2000 },
+                        { label: '3.0s', val: 3000 },
+                      ].map((item) => (
+                        <button
+                          key={item.val}
+                          type="button"
+                          onClick={() => setCampaignPacing(item.val)}
+                          className={`flex-1 py-1 rounded text-[11px] font-medium border transition cursor-pointer ${
+                            campaignPacing === item.val
+                              ? 'bg-emerald-600 text-white border-emerald-500'
+                              : 'bg-slate-900 text-slate-400 border-slate-700 hover:bg-slate-800'
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Group Targeting & Ignore Manager Section */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
+                <div>
+                  <h3 className="text-base font-bold text-white flex items-center space-x-2">
+                    <Users className="w-5 h-5 text-emerald-400" />
+                    <span>Select Target Groups &amp; Manage Ignored Groups</span>
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Choose which groups receive this post. Groups marked as <strong>Ignored</strong> will never receive campaigns, even when clicking "Select All".
+                  </p>
+                </div>
+
+                {/* Filter and Bulk Selection Controls */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nonIgnored = groups.filter((g) => !ignoredGroupIds.includes(g.id)).map((g) => g.id);
+                      setCampaignSelectedGroupIds(nonIgnored);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-medium transition cursor-pointer"
+                  >
+                    Select All Active
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCampaignSelectedGroupIds([])}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-medium transition cursor-pointer"
+                  >
+                    Deselect All
+                  </button>
+                </div>
+              </div>
+
+              {/* Search & Filter Tabs */}
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+                <div className="flex items-center space-x-1.5 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => setCampaignFilter('all')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                      campaignFilter === 'all'
+                        ? 'bg-slate-800 text-white border border-slate-700 shadow-sm'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    All Groups ({groups.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCampaignFilter('active')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                      campaignFilter === 'active'
+                        ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-500/30 shadow-sm'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Selected Targets ({campaignSelectedGroupIds.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCampaignFilter('ignored')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                      campaignFilter === 'ignored'
+                        ? 'bg-rose-950/60 text-rose-300 border border-rose-500/30 shadow-sm'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Ignored Groups ({ignoredGroupIds.length})
+                  </button>
+                </div>
+
+                <div className="w-full sm:w-64">
+                  <input
+                    type="text"
+                    value={campaignSearch}
+                    onChange={(e) => setCampaignSearch(e.target.value)}
+                    placeholder="Filter groups by name or JID..."
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  />
+                </div>
+              </div>
+
+              {/* Group Cards Grid */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[460px] overflow-y-auto pr-1">
+                {groups
+                  .filter((group) => {
+                    const isIgnored = ignoredGroupIds.includes(group.id);
+                    const isSelected = campaignSelectedGroupIds.includes(group.id);
+                    if (campaignFilter === 'active' && !isSelected) return false;
+                    if (campaignFilter === 'ignored' && !isIgnored) return false;
+                    if (campaignSearch) {
+                      const q = campaignSearch.toLowerCase();
+                      return group.subject.toLowerCase().includes(q) || group.id.toLowerCase().includes(q);
+                    }
+                    return true;
+                  })
+                  .map((group) => {
+                    const isIgnored = ignoredGroupIds.includes(group.id);
+                    const isSelected = campaignSelectedGroupIds.includes(group.id);
+
+                    return (
+                      <div
+                        key={group.id}
+                        className={`p-4 rounded-xl border transition-all ${
+                          isIgnored
+                            ? 'bg-rose-950/15 border-rose-900/40 opacity-80'
+                            : isSelected
+                            ? 'bg-slate-950 border-emerald-500/40 shadow-sm ring-1 ring-emerald-500/20'
+                            : 'bg-slate-950/60 border-slate-800'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2.5">
+                          <div className="flex items-start space-x-3 min-w-0">
+                            {/* Selection Checkbox */}
+                            <button
+                              type="button"
+                              disabled={isIgnored}
+                              onClick={() => {
+                                if (isIgnored) return;
+                                if (isSelected) {
+                                  setCampaignSelectedGroupIds((prev) => prev.filter((id) => id !== group.id));
+                                } else {
+                                  setCampaignSelectedGroupIds((prev) => [...prev, group.id]);
+                                }
+                              }}
+                              className={`mt-0.5 p-1 rounded-md transition cursor-pointer ${
+                                isIgnored
+                                  ? 'text-slate-600 cursor-not-allowed'
+                                  : isSelected
+                                  ? 'text-emerald-400 bg-emerald-500/10'
+                                  : 'text-slate-500 hover:text-slate-300'
+                              }`}
+                            >
+                              {isSelected ? (
+                                <CheckSquare className="w-5 h-5 text-emerald-400" />
+                              ) : (
+                                <Square className="w-5 h-5" />
+                              )}
+                            </button>
+
+                            <div className="min-w-0">
+                              <h4 className="font-semibold text-sm text-white truncate" title={group.subject}>
+                                {group.subject}
+                              </h4>
+                              <p className="text-[11px] font-mono text-slate-400 truncate mt-0.5">{group.id}</p>
+                              <div className="flex items-center space-x-2 mt-2">
+                                <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-slate-800 text-slate-300 border border-slate-700">
+                                  👥 {group.participantCount || 0} Members
+                                </span>
+
+                                {isIgnored ? (
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 flex items-center space-x-1">
+                                    <EyeOff className="w-3 h-3" />
+                                    <span>IGNORED (Excluded)</span>
+                                  </span>
+                                ) : isSelected ? (
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                                    ✓ Active Target
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-slate-800 text-slate-400">
+                                    Not Selected
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Toggle Ignore Button */}
+                          <button
+                            type="button"
+                            onClick={() => handleToggleIgnoreGroup(group.id)}
+                            className={`p-1.5 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 flex items-center space-x-1 border ${
+                              isIgnored
+                                ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30'
+                                : 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border-rose-500/20'
+                            }`}
+                            title={isIgnored ? 'Un-ignore group to include in campaigns' : 'Ignore group from all future campaigns'}
+                          >
+                            {isIgnored ? (
+                              <>
+                                <Eye className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">Un-ignore</span>
+                              </>
+                            ) : (
+                              <>
+                                <EyeOff className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">Ignore Group</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+
+              {/* 1-Click Launch Action Banner */}
+              <div className="pt-4 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-950/80 p-4 rounded-xl border border-emerald-500/20">
+                <div>
+                  <div className="text-sm font-bold text-white flex items-center space-x-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
+                    <span>
+                      Ready to launch to {campaignSelectedGroupIds.length} groups ({ignoredGroupIds.length} ignored)
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Every member in selected groups will receive your status update{campaignTagMembers ? ' with announcement tags' : ''}.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={campaignLoading || campaignSelectedGroupIds.length === 0 || !campaignMessage.trim()}
+                  onClick={handleLaunchCampaign}
+                  className="px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-500 hover:from-emerald-500 hover:to-teal-400 text-white font-bold text-sm shadow-xl shadow-emerald-600/30 transition-all flex items-center justify-center space-x-2.5 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                >
+                  {campaignLoading ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>Posting Campaign Status...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-4 h-4 fill-current" />
+                      <span>Post Status to {campaignSelectedGroupIds.length} Groups with 1-Click</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Campaign Execution Progress Modal */}
+            {showCampaignModal && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-150">
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-xl max-h-[85vh] overflow-y-auto shadow-2xl p-6 relative text-slate-200">
+                  <div className="flex items-center justify-between pb-4 border-b border-slate-800">
+                    <div className="flex items-center space-x-2.5">
+                      <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                        <Megaphone className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h3 className="text-base font-bold text-white">Campaign Execution Status</h3>
+                        <p className="text-xs text-slate-400">{campaignTitle}</p>
+                      </div>
+                    </div>
+                    {!campaignLoading && (
+                      <button
+                        onClick={() => setShowCampaignModal(false)}
+                        className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition cursor-pointer"
+                      >
+                        <X className="w-5 h-5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="py-4 space-y-4">
+                    {/* Live Progress Bar */}
+                    <div>
+                      <div className="flex items-center justify-between text-xs mb-1.5">
+                        <span className="text-slate-400">Delivery Progress</span>
+                        <span className="font-bold text-emerald-400">
+                          {activeCampaignResult
+                            ? `${activeCampaignResult.postedCount} / ${activeCampaignResult.targetCount} Groups (${Math.round((activeCampaignResult.postedCount / Math.max(1, activeCampaignResult.targetCount)) * 100)}%)`
+                            : campaignLoading
+                            ? 'Delivering...'
+                            : 'Pending'}
+                        </span>
+                      </div>
+                      <div className="w-full bg-slate-950 rounded-full h-2.5 overflow-hidden border border-slate-800">
+                        <div
+                          className="bg-gradient-to-r from-emerald-500 to-teal-400 h-full transition-all duration-300 rounded-full"
+                          style={{
+                            width: activeCampaignResult
+                              ? `${Math.min(100, Math.round((activeCampaignResult.postedCount / Math.max(1, activeCampaignResult.targetCount)) * 100))}%`
+                              : campaignLoading
+                              ? '50%'
+                              : '0%',
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Summary Counters */}
+                    {activeCampaignResult && (
+                      <div className="grid grid-cols-3 gap-2.5">
+                        <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-center">
+                          <span className="text-[10px] uppercase font-bold text-slate-400">Posted</span>
+                          <p className="text-base font-bold text-emerald-400 mt-0.5">{activeCampaignResult.postedCount}</p>
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-center">
+                          <span className="text-[10px] uppercase font-bold text-slate-400">Failed</span>
+                          <p className="text-base font-bold text-rose-400 mt-0.5">{activeCampaignResult.failedCount}</p>
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-center">
+                          <span className="text-[10px] uppercase font-bold text-slate-400">Ignored Groups</span>
+                          <p className="text-base font-bold text-slate-300 mt-0.5">{activeCampaignResult.ignoredCount}</p>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Delivery Log Checklist */}
+                    <div>
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Group Delivery Breakdown</h4>
+                      <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                        {activeCampaignResult?.details.map((item, idx) => (
+                          <div
+                            key={idx}
+                            className={`p-2 rounded-lg text-xs flex items-center justify-between border ${
+                              item.success
+                                ? 'bg-emerald-950/30 border-emerald-500/20 text-emerald-200'
+                                : 'bg-rose-950/30 border-rose-500/20 text-rose-200'
+                            }`}
+                          >
+                            <div className="flex items-center space-x-2 truncate">
+                              {item.success ? (
+                                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                              ) : (
+                                <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                              )}
+                              <span className="font-medium truncate">{item.groupSubject}</span>
+                              <span className="text-[10px] opacity-75">({item.participantCount || 0} members)</span>
+                            </div>
+                            <span className="font-mono text-[10px] shrink-0">
+                              {item.success ? 'Delivered' : item.error || 'Failed'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="pt-4 border-t border-slate-800 flex justify-end space-x-2">
+                    <button
+                      type="button"
+                      disabled={campaignLoading}
+                      onClick={() => setShowCampaignModal(false)}
+                      className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium transition cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Campaign History Table */}
+            {campaignHistory.length > 0 && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
+                <div className="flex items-center justify-between mb-4">
+                  <div className="flex items-center space-x-2.5">
+                    <Calendar className="w-4 h-4 text-emerald-400" />
+                    <h3 className="text-base font-bold text-white">Campaign History &amp; Logs</h3>
+                  </div>
+                  <span className="text-xs text-slate-400">{campaignHistory.length} Past Campaigns</span>
+                </div>
+
+                <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                  {campaignHistory.map((camp) => (
+                    <div
+                      key={camp.id}
+                      className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center space-x-2">
+                          <span className="font-bold text-white truncate">{camp.title || 'Status Campaign'}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              camp.status === 'completed'
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                                : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                            }`}
+                          >
+                            {camp.status.toUpperCase()}
+                          </span>
+                        </div>
+                        <p className="text-slate-400 text-[11px] truncate max-w-xl font-mono">
+                          "{camp.message}"
+                        </p>
+                        <span className="text-[10px] text-slate-500">
+                          {new Date(camp.createdAt).toLocaleString()}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center space-x-3 shrink-0">
+                        <div className="text-right">
+                          <span className="text-emerald-400 font-bold block">{camp.postedCount} Delivered</span>
+                          <span className="text-[10px] text-slate-400">{camp.ignoredCount} Ignored</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveCampaignResult(camp);
+                            setShowCampaignModal(true);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs border border-slate-700 cursor-pointer"
+                        >
+                          View
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* TAB: COMMANDS DIRECTORY */}
         {activeTab === 'commands' && (

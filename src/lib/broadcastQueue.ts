@@ -8,7 +8,7 @@
  * - Real-time queue metrics and job history
  */
 
-import { Queue, Worker, Job } from 'bullmq';
+import { Queue, Worker, type Job } from 'bullmq';
 import Redis from 'ioredis';
 
 export interface BroadcastJobData {

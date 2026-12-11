@@ -11,8 +11,8 @@ import {
   BufferJSON,
   initAuthCreds,
   proto,
-  AuthenticationCreds,
-  SignalKeyStoreWithTransaction,
+  type AuthenticationCreds,
+  type SignalKeyStoreWithTransaction,
 } from '@whiskeysockets/baileys';
 import { adminManager } from './adminManager.ts';
 
